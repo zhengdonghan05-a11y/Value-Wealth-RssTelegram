@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RSS 聚合新闻流</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #1f2937; }
+        ::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #6b7280; }
+        .fade-in { animation: fadeIn 0.5s ease-in-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+        .loader { border: 2px solid #f3f3f3; border-top: 2px solid #3498db; border-radius: 50%; width: 16px; height: 16px; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="bg-gray-900 text-gray-100 font-sans min-h-screen flex flex-col">
+
+    <!-- 配置区域 -->
+    <header class="bg-gray-800 border-b border-gray-700 p-4 shadow-lg sticky top-0 z-20">
+        <div class="container mx-auto">
+            <div class="flex justify-between items-center mb-4">
+                <div class="flex items-center gap-3">
+                    <div class="text-2xl">📡</div>
+                    <h1 class="text-xl font-bold tracking-wide">RSS <span class="text-orange-500">Aggregator</span></h1>
+                </div>
+                <div class="flex items-center gap-3">
+                    <span id="last-updated" class="text-xs text-gray-400">尚未更新</span>
+                    <button onclick="refreshFeeds()" id="refresh-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1 rounded text-sm flex items-center gap-2 transition-colors">
+                        <span>刷新</span>
+                    </button>
+                </div>
+            </div>
+            
+            <!-- 输入框区域 -->
+            <div class="flex gap-2">
+                <input type="text" id="new-rss-url" placeholder="输入 RSS 地址 (例如: https://techcrunch.com/feed/)" 
+                    class="flex-grow bg-gray-900 border border-gray-600 text-gray-200 text-sm rounded px-3 py-2 focus:outline-none focus:border-blue-500">
+                <button onclick="addFeed()" class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded text-sm transition-colors">添加源</button>
+            </div>
+            
+            <!-- 已添加的源标签 -->
+            <div id="active-feeds" class="flex flex-wrap gap-2 mt-3">
+                <!-- 标签通过 JS 生成 -->
+            </div>
+        </div>
+    </header>
+
+    <!-- 主内容区 -->
+    <main class="container mx-auto p-4 flex-grow flex flex-col gap-6">
+        <div class="flex justify-between items-end border-b border-gray-800 pb-2">
+            <h2 class="text-lg font-semibold text-gray-300">最新消息</h2>
+            <div class="text-xs text-gray-500">自动轮询: 每 60 秒 (同步删除源消息)</div>
+        </div>
+
+        <div id="news-container" class="space-y-4 max-w-4xl mx-auto w-full">
+            <div id="empty-state" class="text-center py-20 text-gray-600 border-2 border-dashed border-gray-800 rounded-lg">
+                暂无消息<br>
+                <span class="text-xs">请添加 RSS 源或等待刷新</span>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // === 默认 RSS 源列表 ===
+        let rssFeeds = [
+            'https://techcrunch.com/feed/',
+            'https://www.coindesk.com/arc/outboundfeeds/rss/',
+            'https://rss-public.bwe-ws.com/'
+        ];
+
+        const processedGuids = new Set(); 
+        const newsContainer = document.getElementById('news-container');
+        const emptyState = document.getElementById('empty-state');
+        const activeFeedsContainer = document.getElementById('active-feeds');
+        const refreshBtn = document.getElementById('refresh-btn');
+        const lastUpdatedLabel = document.getElementById('last-updated');
+
+        function init() {
+            renderFeedTags();
+            refreshFeeds();
+            setInterval(refreshFeeds, 60000);
+        }
+
+        function addFeed() {
+            const input = document.getElementById('new-rss-url');
+            const url = input.value.trim();
+            if (url && !rssFeeds.includes(url)) {
+                try {
+                    new URL(url); 
+                    rssFeeds.push(url);
+                    input.value = '';
+                    renderFeedTags();
+                    refreshFeeds();
+                } catch(e) {
+                    console.error("Invalid URL");
+                }
+            }
+        }
+
+        // 修改后的删除逻辑：同步移除 DOM 元素
+        function removeFeed(url) {
+            // 1. 从列表中移除源
+            rssFeeds = rssFeeds.filter(feed => feed !== url);
+            
+            // 2. 移除 DOM 中属于该源的所有新闻卡片
+            const cards = newsContainer.querySelectorAll(`[data-source-url="${url}"]`);
+            cards.forEach(card => {
+                // 这里我们不仅移除 DOM，也可以从 processedGuids 中移除以便以后重新添加源时能再次抓取
+                // 但通常保持 guid 记忆更好，所以这里只做 UI 移除
+                card.classList.add('opacity-0', 'scale-95'); // 添加退出动画
+                setTimeout(() => card.remove(), 300);
+            });
+
+            // 3. 检查是否变为空
+            setTimeout(() => {
+                if (newsContainer.children.length === 0 || 
+                   (newsContainer.children.length === 1 && newsContainer.children[0] === emptyState)) {
+                    emptyState.style.display = 'block';
+                }
+            }, 350);
+
+            renderFeedTags();
+        }
+
+        function renderFeedTags() {
+            activeFeedsContainer.innerHTML = rssFeeds.map(url => {
+                let display = url;
+                try { display = new URL(url).hostname; } catch(e) {}
+                return `
+                    <div class="bg-gray-700 text-gray-300 text-xs px-2 py-1 rounded flex items-center gap-2 border border-gray-600 transition-all">
+                        <span class="truncate max-w-[150px]">${display}</span>
+                        <button onclick="removeFeed('${url}')" class="text-gray-500 hover:text-red-400 font-bold p-1">×</button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        async function refreshFeeds() {
+            if (rssFeeds.length === 0) {
+                setLoading(false);
+                return;
+            }
+            setLoading(true);
+            const allFetchedItems = [];
+
+            const fetchPromises = rssFeeds.map(url => 
+                fetch(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}&t=${Date.now()}`)
+                    .then(res => res.json())
+                    .then(data => {
+                        if (data.status === 'ok') {
+                            return data.items.map(item => ({
+                                ...item,
+                                sourceTitle: data.feed.title,
+                                sourceUrl: url, // 保存来源 URL 用于后续删除定位
+                                originalTime: new Date(item.pubDate).getTime() || 0
+                            }));
+                        }
+                        return [];
+                    })
+                    .catch(() => [])
+            );
+
+            try {
+                const results = await Promise.all(fetchPromises);
+                results.forEach(items => allFetchedItems.push(...items));
+
+                // 全局排序（从旧到新），以便 prepend 之后最新的在顶部
+                allFetchedItems.sort((a, b) => a.originalTime - b.originalTime);
+
+                processAndRenderNews(allFetchedItems);
+                
+                const now = new Date();
+                lastUpdatedLabel.textContent = `更新于: ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+                
+            } catch (error) {
+                console.error("Refresh Error:", error);
+            } finally {
+                setLoading(false);
+            }
+        }
+
+        function processAndRenderNews(sortedItems) {
+            if (sortedItems.length > 0) {
+                if (emptyState) emptyState.style.display = 'none';
+            }
+
+            const newItemsToRender = sortedItems.filter(item => {
+                const id = item.guid || item.link;
+                if (!processedGuids.has(id)) {
+                    processedGuids.add(id);
+                    return true;
+                }
+                return false;
+            });
+
+            newItemsToRender.forEach(item => {
+                createNewsCard(item);
+            });
+        }
+
+        function createNewsCard(item) {
+            const card = document.createElement('div');
+            // 关键点：添加 data-source-url 属性
+            card.setAttribute('data-source-url', item.sourceUrl);
+            card.className = 'bg-gray-800 rounded-lg p-5 border border-gray-700 shadow-md fade-in hover:border-gray-600 transition-all duration-300';
+            
+            let imgHtml = '';
+            if (item.thumbnail || item.enclosure?.link) {
+                const src = item.thumbnail || item.enclosure.link;
+                imgHtml = `<img src="${src}" class="w-full h-48 object-cover rounded-md mb-3" onerror="this.style.display='none'">`;
+            }
+
+            const timeStr = new Date(item.originalTime).toLocaleString();
+
+            card.innerHTML = `
+                <div class="flex justify-between items-start mb-2">
+                    <span class="text-xs font-bold text-orange-400 bg-orange-900/30 px-2 py-1 rounded border border-orange-800/50">
+                        ${item.sourceTitle || 'RSS Feed'}
+                    </span>
+                    <span class="text-xs text-gray-500">${timeStr}</span>
+                </div>
+                
+                ${imgHtml}
+
+                <h3 class="text-lg font-bold text-white mb-2 leading-snug">
+                    <a href="${item.link}" target="_blank" class="hover:text-blue-400 transition-colors">${item.title}</a>
+                </h3>
+                
+                <div class="text-gray-400 text-sm mb-3 line-clamp-2">
+                    ${stripHtml(item.description)}
+                </div>
+
+                <div class="flex justify-between items-center border-t border-gray-700 pt-3 mt-2">
+                    <span class="text-xs text-gray-600 truncate max-w-[200px]">${item.author || ''}</span>
+                    <a href="${item.link}" target="_blank" class="text-sm text-blue-400 hover:text-blue-300 flex items-center gap-1 font-medium">
+                        阅读原文 ↗
+                    </a>
+                </div>
+            `;
+            
+            newsContainer.prepend(card);
+            
+            if (newsContainer.children.length > 200) {
+                newsContainer.lastElementChild.remove();
+            }
+        }
+
+        function stripHtml(html) {
+            if (!html) return '';
+            const tmp = document.createElement("DIV");
+            tmp.innerHTML = html;
+            return tmp.textContent || tmp.innerText || "";
+        }
+
+        function setLoading(isLoading) {
+            if (isLoading) {
+                refreshBtn.innerHTML = '<div class="loader"></div> <span>抓取中...</span>';
+                refreshBtn.disabled = true;
+                refreshBtn.classList.add('opacity-70');
+            } else {
+                refreshBtn.innerHTML = '<span>刷新</span>';
+                refreshBtn.disabled = false;
+                refreshBtn.classList.remove('opacity-70');
+            }
+        }
+
+        init();
+    </script>
+</body>
+</html>
